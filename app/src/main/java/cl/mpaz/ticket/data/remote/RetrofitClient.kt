@@ -15,10 +15,10 @@ object RetrofitClient {
     private val URL_MICROSERVICIO: String = BuildConfig.URL_MICROSERVICIO
 
     private val http = OkHttpClient.Builder()
-        .connectTimeout(4, TimeUnit.SECONDS) // si el servidor está apagado, no deja la app colgada
-        .readTimeout(8, TimeUnit.SECONDS)
+        .connectTimeout(10, TimeUnit.SECONDS) // si el servidor está apagado, no deja la app colgada
+        .readTimeout(60, TimeUnit.SECONDS)
         .addInterceptor(HttpLoggingInterceptor().apply {
-            level = HttpLoggingInterceptor.Level.BODY
+            level = HttpLoggingInterceptor.Level.BASIC
         })
         .build()
 
@@ -34,7 +34,7 @@ object RetrofitClient {
     }
 
     // Microservicio propio (Spring Boot)
-    val ticketApi: TicketApi by lazy {
-        retrofit(URL_MICROSERVICIO).create(TicketApi::class.java)
+    val syncApi: SyncApi by lazy {
+        retrofit(URL_MICROSERVICIO).create(SyncApi::class.java)
     }
 }

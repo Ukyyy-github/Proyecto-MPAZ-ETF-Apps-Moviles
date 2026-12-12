@@ -33,11 +33,12 @@ class Converters {
 
 @Database(
     entities = [Usuario::class, Ticket::class, Comentario::class, Adjunto::class],
-    version = 2,
+    version = 4,
     exportSchema = false
 )
 @TypeConverters(Converters::class)
 abstract class AppDatabase : RoomDatabase() {
+    abstract fun syncDao(): SyncDao
     abstract fun usuarioDao(): UsuarioDao
     abstract fun ticketDao(): TicketDao
     abstract fun comentarioDao(): ComentarioDao
@@ -54,10 +55,23 @@ abstract class AppDatabase : RoomDatabase() {
                     "mpaz_ticket.db"
                 )
                     .addCallback(CargaInicial)
+                    .addMigrations(MIGRACION_3_4)
                     .fallbackToDestructiveMigration(true)
                     .build()
                     .also { instancia = it }
             }
+    }
+}
+
+// Agrega las columnas de sincronización sin borrar lo guardado en el teléfono
+private val MIGRACION_3_4 = object : androidx.room.migration.Migration(3, 4) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE adjuntos ADD COLUMN uuid TEXT NOT NULL DEFAULT ''")
+        db.execSQL("ALTER TABLE adjuntos ADD COLUMN sincronizado INTEGER NOT NULL DEFAULT 0")
+        db.execSQL(
+            "UPDATE adjuntos SET uuid = lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-' || " +
+                "hex(randomblob(2)) || '-' || hex(randomblob(2)) || '-' || hex(randomblob(6)))"
+        )
     }
 }
 

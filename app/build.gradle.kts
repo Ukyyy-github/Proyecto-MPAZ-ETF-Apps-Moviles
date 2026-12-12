@@ -7,7 +7,7 @@ plugins {
 // URL del microservicio. Por defecto sirve para el emulador (10.0.2.2 = el PC que lo aloja).
 // Para un celular físico: ./gradlew assembleRelease -Pmpaz.url=http://IP_DEL_PC:8080/
 // (o definir mpaz.url en gradle.properties). Ver README.
-val urlMicroservicio: String = (findProperty("mpaz.url") as String?) ?: "http://10.0.2.2:8080/"
+val urlMicroservicio: String = (findProperty("mpaz.url") as String?) ?: "https://proyecto-mpaz-etf-apps-moviles.onrender.com/"
 
 android {
     namespace = "cl.mpaz.ticket"

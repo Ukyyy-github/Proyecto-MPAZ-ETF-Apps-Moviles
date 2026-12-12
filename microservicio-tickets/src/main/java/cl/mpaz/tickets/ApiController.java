@@ -88,7 +88,13 @@ public class ApiController {
                 WHERE\s""" + filtro, yo);
         var asignables = db.queryForList(
                 "SELECT id, nombre, correo, rol FROM usuarios WHERE rol IN ('ENCARGADO_TI', 'AUXILIAR')");
-        return Map.of("tickets", tickets, "comentarios", comentarios, "asignables", asignables);
+        var adjuntos = db.queryForList("""
+                SELECT d.id, d.ticket_id AS "ticketId", d.subido_por_id AS "autorId", u.nombre AS "autorNombre",
+                  d.nombre, d.tipo_mime AS "tipoMime", d.creado_en AS "creadoEn", d.eliminado_en AS "eliminadoEn"
+                FROM adjuntos d JOIN tickets t ON t.id = d.ticket_id JOIN usuarios u ON u.id = d.subido_por_id
+                WHERE\s""" + filtro, yo);
+        return Map.of("tickets", tickets, "comentarios", comentarios, "asignables", asignables,
+                "adjuntos", adjuntos);
     }
 
     /** Sube lo guardado en el teléfono. Devuelve los ids que no se aceptaron. */
@@ -119,6 +125,42 @@ public class ApiController {
                     c.id(), c.ticketId(), yo, c.texto(), c.esCambioAutomatico(), c.creadoEn());
         }
         return Map.of("rechazados", rechazados);
+    }
+
+    @PutMapping("/adjuntos/{id}")
+    public void subirAdjunto(@RequestHeader("Authorization") String auth, @PathVariable UUID id,
+                             @RequestParam UUID ticketId, @RequestParam String nombre,
+                             @RequestParam String tipoMime, @RequestParam long creadoEn,
+                             @RequestBody byte[] contenido) {
+        UUID yo = token.validar(auth);
+        exigirAcceso(ticketId, yo);
+        db.update("""
+                INSERT INTO adjuntos (id, ticket_id, subido_por_id, nombre, tipo_mime, tamano, contenido, creado_en)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (id) DO NOTHING""",
+                id, ticketId, yo, nombre, tipoMime, contenido.length, contenido, creadoEn);
+    }
+
+    @GetMapping("/adjuntos/{id}")
+    public byte[] bajarAdjunto(@RequestHeader("Authorization") String auth, @PathVariable UUID id) {
+        UUID yo = token.validar(auth);
+        var filas = db.queryForList("SELECT ticket_id FROM adjuntos WHERE id = ?", UUID.class, id);
+        if (filas.isEmpty()) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+        exigirAcceso(filas.get(0), yo);
+        return db.queryForObject("SELECT contenido FROM adjuntos WHERE id = ?", byte[].class, id);
+    }
+
+    @DeleteMapping("/adjuntos/{id}")
+    public void borrarAdjunto(@RequestHeader("Authorization") String auth, @PathVariable UUID id) {
+        UUID yo = token.validar(auth);
+        db.update("UPDATE adjuntos SET eliminado_en = ?, contenido = NULL WHERE id = ? AND (subido_por_id = ? OR ? = 'ENCARGADO_TI')",
+                System.currentTimeMillis(), id, yo, rol(yo));
+    }
+
+    private void exigirAcceso(UUID ticketId, UUID yo) {
+        Integer n = db.queryForObject(
+                "SELECT count(*) FROM tickets WHERE id = ? AND (? = 'ENCARGADO_TI' OR solicitante_id = ? OR asignado_id = ?)",
+                Integer.class, ticketId, rol(yo), yo, yo);
+        if (n == null || n == 0) throw new ResponseStatusException(HttpStatus.FORBIDDEN);
     }
 
     // Aplica los permisos por rol. Gana el cambio más reciente (actualizado_en).
