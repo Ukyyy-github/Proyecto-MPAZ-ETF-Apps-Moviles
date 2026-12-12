@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Carpetas que el FileProvider puede compartir. Solo se expone filesDir/adjuntos. -->
+<paths>
+    <files-path name="adjuntos" path="adjuntos/" />
+</paths>

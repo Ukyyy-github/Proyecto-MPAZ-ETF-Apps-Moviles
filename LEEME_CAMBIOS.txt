@@ -1,0 +1,19 @@
+MPAZ Ticket v3 - cambios sobre la v2
+Copiar sobre la raiz del repo (mezcla carpetas). Luego: Sync de Gradle y ejecutar las pruebas.
+
+NUEVO
+  app/src/main/res/xml/file_paths.xml                       (FileProvider: faltaba, abrir adjuntos fallaba)
+  app/src/main/java/.../util/Errores.kt                      (jerarquia de excepciones)
+  app/src/main/java/.../ui/components/CapturaFoto.kt         (camara + permiso CAMERA)
+  app/src/main/java/.../ui/components/MensajeError.kt        (error animado)
+  app/src/main/java/.../ui/auth/RecuperarScreen.kt / RecuperarViewModel.kt
+  microservicio-tickets/.../HealthController.java            (GET /api/health para UptimeBot)
+  Pruebas: ErroresTest, ValidadorCodigoTest, LocalUsuarioRepositoryTest, RecuperarViewModelTest
+
+MODIFICADO
+  AndroidManifest.xml (CAMERA, uses-feature, provider), app/build.gradle.kts (URL configurable, buildConfig),
+  gradle.properties, RetrofitClient, AdjuntoStorage, repositorios, ViewModels, pantallas, AppNav, Fabricas,
+  CampoFormulario (icono de error), Etiquetas (color animado), Validadores, README.md,
+  microservicio-tickets/pom.xml (etiqueta <n> corregida a <name>)
+
+IMPORTANTE: regenerar el APK firmado (Build > Generate Signed Bundle / APK) y reemplazar entrega/app-release.apk.

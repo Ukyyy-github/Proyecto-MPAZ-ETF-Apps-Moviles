@@ -1,0 +1,179 @@
+package cl.mpaz.tickets;
+
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.util.*;
+import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.http.HttpStatus;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.web.bind.annotation.*;
+import org.springframework.web.server.ResponseStatusException;
+
+@RestController
+@RequestMapping("/api")
+public class ApiController {
+
+    public record Login(String correo, String password) {}
+    public record Registro(UUID id, String nombre, String correo, String passwordHash, String rol) {}
+    public record Ticket(UUID id, String titulo, String categoria, String ubicacion, String descripcion,
+                         String prioridad, String estado, UUID solicitanteId, UUID asignadoId, UUID duplicadoDe,
+                         long creadoEn, long actualizadoEn, Long resueltoEn, Long eliminadoEn) {}
+    public record Comentario(UUID id, UUID ticketId, String texto, boolean esCambioAutomatico, long creadoEn) {}
+    public record Cambios(List<Ticket> tickets, List<Comentario> comentarios) {}
+
+    private final JdbcTemplate db;
+    private final Token token;
+
+    public ApiController(JdbcTemplate db, Token token) {
+        this.db = db;
+        this.token = token;
+    }
+
+    @GetMapping("/health")
+    public Map<String, Object> health() {
+        db.queryForObject("SELECT 1", Integer.class);
+        return Map.of("status", "UP", "db", "UP");
+    }
+
+    @PostMapping("/auth/login")
+    public Map<String, Object> login(@RequestBody Login l) throws Exception {
+        String hash = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
+                .digest(l.password().getBytes(StandardCharsets.UTF_8)));
+        var filas = db.queryForList(
+                "SELECT id, nombre, correo, rol FROM usuarios WHERE correo = ? AND password_hash = ?",
+                l.correo().trim().toLowerCase(), hash);
+        if (filas.isEmpty()) throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Credenciales incorrectas");
+        return sesion(filas.get(0));
+    }
+
+    // Recibe el hash para poder subir cuentas creadas sin conexión
+    @PostMapping("/auth/registro")
+    public Map<String, Object> registro(@RequestBody Registro r) {
+        if (!"CLIENTE".equals(r.rol()) && !"FUNCIONARIO".equals(r.rol()))
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Rol no permitido");
+        String correo = r.correo().trim().toLowerCase();
+        try {
+            db.update("INSERT INTO usuarios (id, nombre, correo, password_hash, rol) VALUES (?, ?, ?, ?, ?)",
+                    r.id(), r.nombre().trim(), correo, r.passwordHash(), r.rol());
+        } catch (DataIntegrityViolationException e) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "No se pudo crear la cuenta (¿correo repetido?)");
+        }
+        return sesion(Map.of("id", r.id(), "nombre", r.nombre(), "correo", correo, "rol", r.rol()));
+    }
+
+    /** Descarga todo lo que el usuario puede ver. */
+    @GetMapping("/sync")
+    public Map<String, Object> bajar(@RequestHeader("Authorization") String auth) {
+        UUID yo = token.validar(auth);
+        String rol = rol(yo);
+        // El filtro sale de un valor fijo según el rol; el id siempre va como parámetro
+        String filtro = switch (rol) {
+            case "ENCARGADO_TI" -> "(TRUE OR CAST(? AS uuid) IS NULL)";
+            case "AUXILIAR" -> "t.asignado_id = ?";
+            default -> "t.solicitante_id = ?";
+        };
+        var tickets = db.queryForList("""
+                SELECT t.id, t.numero, t.titulo, t.categoria, t.ubicacion, t.descripcion, t.prioridad, t.estado,
+                  t.solicitante_id AS "solicitanteId", s.nombre AS "solicitanteNombre",
+                  t.asignado_id AS "asignadoId", a.nombre AS "asignadoNombre", t.duplicado_de AS "duplicadoDe",
+                  t.creado_en AS "creadoEn", t.actualizado_en AS "actualizadoEn",
+                  t.resuelto_en AS "resueltoEn", t.eliminado_en AS "eliminadoEn"
+                FROM tickets t JOIN usuarios s ON s.id = t.solicitante_id
+                LEFT JOIN usuarios a ON a.id = t.asignado_id
+                WHERE\s""" + filtro, yo);
+        var comentarios = db.queryForList("""
+                SELECT c.id, c.ticket_id AS "ticketId", c.autor_id AS "autorId", u.nombre AS "autorNombre",
+                  c.texto, c.es_cambio_automatico AS "esCambioAutomatico", c.creado_en AS "creadoEn"
+                FROM comentarios c JOIN tickets t ON t.id = c.ticket_id JOIN usuarios u ON u.id = c.autor_id
+                WHERE\s""" + filtro, yo);
+        var asignables = db.queryForList(
+                "SELECT id, nombre, correo, rol FROM usuarios WHERE rol IN ('ENCARGADO_TI', 'AUXILIAR')");
+        return Map.of("tickets", tickets, "comentarios", comentarios, "asignables", asignables);
+    }
+
+    /** Sube lo guardado en el teléfono. Devuelve los ids que no se aceptaron. */
+    @PostMapping("/sync")
+    public Map<String, Object> subir(@RequestHeader("Authorization") String auth, @RequestBody Cambios cambios) {
+        UUID yo = token.validar(auth);
+        String rol = rol(yo);
+        List<UUID> rechazados = new ArrayList<>();
+        for (Ticket t : cambios.tickets()) {
+            try {
+                if (!guardar(t, yo, rol)) rechazados.add(t.id());
+            } catch (DataIntegrityViolationException e) {
+                rechazados.add(t.id());
+            }
+        }
+        for (Comentario c : cambios.comentarios()) {
+            Integer participa = db.queryForObject("""
+                    SELECT count(*) FROM tickets WHERE id = ?
+                      AND (? = 'ENCARGADO_TI' OR solicitante_id = ? OR asignado_id = ?)""",
+                    Integer.class, c.ticketId(), rol, yo, yo);
+            if (participa == null || participa == 0) {
+                rechazados.add(c.id());
+                continue;
+            }
+            db.update("""
+                    INSERT INTO comentarios (id, ticket_id, autor_id, texto, es_cambio_automatico, creado_en)
+                    VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (id) DO NOTHING""",
+                    c.id(), c.ticketId(), yo, c.texto(), c.esCambioAutomatico(), c.creadoEn());
+        }
+        return Map.of("rechazados", rechazados);
+    }
+
+    // Aplica los permisos por rol. Gana el cambio más reciente (actualizado_en).
+    private boolean guardar(Ticket t, UUID yo, String rol) {
+        boolean ti = rol.equals("ENCARGADO_TI");
+        var filas = db.queryForList("SELECT estado FROM tickets WHERE id = ?", t.id());
+        if (filas.isEmpty()) {
+            if (rol.equals("AUXILIAR")) return false;
+            db.update("""
+                    INSERT INTO tickets (id, titulo, categoria, ubicacion, descripcion, solicitante_id,
+                      creado_en, actualizado_en, eliminado_en) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    t.id(), t.titulo(), t.categoria(), t.ubicacion(), t.descripcion(), yo,
+                    t.creadoEn(), t.actualizadoEn(), t.eliminadoEn());
+            // TI puede haber priorizado o asignado antes de reconectarse
+            return !ti || guardar(t, yo, rol);
+        }
+        String actual = (String) filas.get(0).get("estado");
+        if (ti) {
+            db.update("""
+                    UPDATE tickets SET titulo = ?, categoria = ?, ubicacion = ?, descripcion = ?, prioridad = ?,
+                      estado = ?, asignado_id = ?, duplicado_de = ?, actualizado_en = ?, resuelto_en = ?,
+                      eliminado_en = ? WHERE id = ? AND actualizado_en <= ?""",
+                    t.titulo(), t.categoria(), t.ubicacion(), t.descripcion(), t.prioridad(), t.estado(),
+                    t.asignadoId(), t.duplicadoDe(), t.actualizadoEn(), t.resueltoEn(), t.eliminadoEn(),
+                    t.id(), t.actualizadoEn());
+            return true;
+        }
+        if (rol.equals("AUXILIAR")) {
+            if (!List.of("EN_PROCESO", "SOLUCIONADO").contains(t.estado())) return false;
+            return db.update("""
+                    UPDATE tickets SET estado = ?, resuelto_en = ?, actualizado_en = ?
+                    WHERE id = ? AND asignado_id = ? AND estado NOT IN ('CERRADO', 'RECHAZADO')
+                      AND actualizado_en <= ?""",
+                    t.estado(), t.resueltoEn(), t.actualizadoEn(), t.id(), yo, t.actualizadoEn()) == 1;
+        }
+        if (actual.equals("SOLUCIONADO") && "CERRADO".equals(t.estado())) {
+            return db.update("""
+                    UPDATE tickets SET estado = 'CERRADO', actualizado_en = ?
+                    WHERE id = ? AND solicitante_id = ?""", t.actualizadoEn(), t.id(), yo) == 1;
+        }
+        return db.update("""
+                UPDATE tickets SET titulo = ?, categoria = ?, ubicacion = ?, descripcion = ?,
+                  eliminado_en = ?, actualizado_en = ?
+                WHERE id = ? AND solicitante_id = ? AND estado = 'PENDIENTE' AND actualizado_en <= ?""",
+                t.titulo(), t.categoria(), t.ubicacion(), t.descripcion(), t.eliminadoEn(), t.actualizadoEn(),
+                t.id(), yo, t.actualizadoEn()) == 1;
+    }
+
+    private String rol(UUID id) {
+        var filas = db.queryForList("SELECT rol FROM usuarios WHERE id = ?", String.class, id);
+        if (filas.isEmpty()) throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Usuario inexistente");
+        return filas.get(0);
+    }
+
+    private Map<String, Object> sesion(Map<String, Object> usuario) {
+        return Map.of("token", token.crear((UUID) usuario.get("id")), "usuario", usuario);
+    }
+}
