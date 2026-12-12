@@ -5,6 +5,8 @@ import java.security.MessageDigest;
 import java.util.*;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
+import org.springframework.jdbc.core.ConnectionCallback;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.server.ResponseStatusException;
@@ -29,10 +31,104 @@ public class ApiController {
         this.token = token;
     }
 
+    private static final Map<String, List<String>> ESQUEMA = new LinkedHashMap<>();
+    static {
+        ESQUEMA.put("usuarios", List.of("id", "nombre", "correo", "password_hash", "rol"));
+        ESQUEMA.put("tickets", List.of("id", "numero", "titulo", "categoria", "ubicacion", "descripcion", "prioridad",
+                "estado", "solicitante_id", "asignado_id", "duplicado_de", "creado_en", "actualizado_en",
+                "resuelto_en", "eliminado_en"));
+        ESQUEMA.put("comentarios", List.of("id", "ticket_id", "autor_id", "texto", "es_cambio_automatico", "creado_en"));
+        ESQUEMA.put("adjuntos", List.of("id", "ticket_id", "subido_por_id", "nombre", "tipo_mime", "tamano",
+                "contenido", "creado_en", "eliminado_en"));
+    }
+
+    /** Diagnóstico para UptimeBot y para depurar: conexión, tablas/columnas y un INSERT de prueba (se revierte). */
     @GetMapping("/health")
-    public Map<String, Object> health() {
-        db.queryForObject("SELECT 1", Integer.class);
-        return Map.of("status", "UP", "db", "UP");
+    public ResponseEntity<Map<String, Object>> health() {
+        Map<String, Object> r = new LinkedHashMap<>();
+        try {
+            db.queryForObject("SELECT 1", Integer.class);
+        } catch (Exception e) {
+            r.put("status", "DOWN");
+            r.put("db", "ERROR de conexion: " + causaRaiz(e));
+            return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).body(r);
+        }
+        r.put("db", "UP");
+
+        List<String> problemas = new ArrayList<>();
+        for (var tabla : ESQUEMA.entrySet()) {
+            Map<String, String> tipos = new HashMap<>();
+            for (var fila : db.queryForList("SELECT column_name, data_type FROM information_schema.columns "
+                    + "WHERE table_schema = current_schema() AND table_name = ?", tabla.getKey())) {
+                tipos.put((String) fila.get("column_name"), (String) fila.get("data_type"));
+            }
+            if (tipos.isEmpty()) {
+                problemas.add("falta la tabla " + tabla.getKey());
+                continue;
+            }
+            for (String c : tabla.getValue()) {
+                String tipo = tipos.get(c);
+                if (tipo == null) {
+                    problemas.add("falta la columna " + tabla.getKey() + "." + c);
+                    continue;
+                }
+                String debe = (c.equals("id") || c.endsWith("_id") || c.equals("duplicado_de")) ? "uuid"
+                        : c.endsWith("_en") ? "bigint" : null;
+                if (debe != null && !debe.equals(tipo)) {
+                    problemas.add(tabla.getKey() + "." + c + " es " + tipo + " y debe ser " + debe);
+                }
+            }
+        }
+        r.put("esquema", problemas.isEmpty() ? "OK" : problemas);
+
+        if (problemas.isEmpty()) {
+            try {
+                db.execute((ConnectionCallback<Void>) con -> {
+                    boolean auto = con.getAutoCommit();
+                    con.setAutoCommit(false);
+                    try {
+                        UUID u = UUID.randomUUID();
+                        try (var ps = con.prepareStatement("INSERT INTO usuarios (id, nombre, correo, password_hash, rol) VALUES (?, ?, ?, ?, ?)")) {
+                            ps.setObject(1, u);
+                            ps.setString(2, "diag");
+                            ps.setString(3, "diag-" + u + "@test");
+                            ps.setString(4, "x");
+                            ps.setString(5, "CLIENTE");
+                            ps.executeUpdate();
+                        }
+                        try (var ps = con.prepareStatement("INSERT INTO tickets (id, titulo, categoria, ubicacion, descripcion, solicitante_id, creado_en, actualizado_en, eliminado_en) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")) {
+                            ps.setObject(1, UUID.randomUUID());
+                            ps.setString(2, "diag");
+                            ps.setString(3, "TECNOLOGIA");
+                            ps.setString(4, "diag");
+                            ps.setString(5, "diag");
+                            ps.setObject(6, u);
+                            ps.setLong(7, 1L);
+                            ps.setLong(8, 1L);
+                            ps.setNull(9, java.sql.Types.BIGINT);
+                            ps.executeUpdate();
+                        }
+                        return null;
+                    } finally {
+                        con.rollback(); // no deja nada guardado
+                        con.setAutoCommit(auto);
+                    }
+                });
+                r.put("insertPrueba", "OK (revertido)");
+                r.put("usuarios", db.queryForObject("SELECT count(*) FROM usuarios", Integer.class));
+            } catch (Exception e) {
+                r.put("insertPrueba", "ERROR: " + causaRaiz(e));
+                problemas.add("el INSERT de prueba fallo");
+            }
+        }
+        r.put("status", problemas.isEmpty() ? "UP" : "PROBLEMA");
+        return ResponseEntity.status(problemas.isEmpty() ? HttpStatus.OK : HttpStatus.SERVICE_UNAVAILABLE).body(r);
+    }
+
+    private static String causaRaiz(Throwable e) {
+        while (e.getCause() != null && e.getCause() != e) e = e.getCause();
+        String m = String.valueOf(e.getMessage()).split("\n")[0];
+        return e.getClass().getSimpleName() + ": " + (m.length() > 300 ? m.substring(0, 300) : m);
     }
 
     @PostMapping("/auth/login")
