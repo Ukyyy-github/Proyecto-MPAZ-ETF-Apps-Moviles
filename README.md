@@ -9,8 +9,8 @@ Reemplaza el aviso verbal por un ticket con número, estado y trazabilidad compl
 
 | Integrante | Responsabilidad principal |
 |---|---|
-| Mati *(completar apellido)* | Aplicación Android (Kotlin + Jetpack Compose), UI, Room |
-| *(compañera)* | Microservicios Spring Boot, API externa, pruebas, APK firmado |
+| Mati | Aplicación Android (Kotlin + Jetpack Compose), UI, Room |
+| Anto | Microservicios Spring Boot, API externa, pruebas, APK firmado |
 
 ## Funcionalidades (app móvil)
 
